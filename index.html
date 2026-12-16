@@ -184,9 +184,9 @@
   }
   @keyframes open { from { transform: scale(.15); } to { transform: scale(1); } }
 
-  /* ---------- Replay button ---------- */
-  .replay {
-    position: fixed; top: 16px; left: 16px; z-index: 2000;
+  /* ---------- Buttons + hint ---------- */
+  .controls { position: fixed; top: 16px; left: 16px; z-index: 2000; display: flex; gap: 8px; }
+  .btn {
     display: inline-flex; align-items: center; gap: 8px;
     padding: 10px 18px; border: 0; border-radius: 999px;
     font: 600 15px/1 system-ui, sans-serif; color: #3b4a3d;
@@ -194,9 +194,64 @@
     box-shadow: 0 2px 10px rgba(60,80,60,.18);
     cursor: pointer; transition: transform .15s, background .15s;
   }
-  .replay:hover  { background: #fff; transform: translateY(-1px); }
-  .replay:active { transform: scale(.96); }
-  .replay:focus-visible { outline: 3px solid #5aa564; outline-offset: 2px; }
+  .btn:hover  { background: #fff; transform: translateY(-1px); }
+  .btn:active { transform: scale(.96); }
+  .btn:focus-visible { outline: 3px solid #5aa564; outline-offset: 2px; }
+
+  .hint {
+    position: fixed; left: 50%; bottom: 18px; z-index: 2000;
+    transform: translateX(-50%); padding: 8px 16px; border-radius: 999px;
+    font: 500 14px/1.2 system-ui, sans-serif; color: #fff; white-space: nowrap;
+    background: rgba(40,70,45,.55); backdrop-filter: blur(6px);
+    pointer-events: none; transition: opacity .6s;
+  }
+  .hint.gone { opacity: 0; }
+
+  /* ---------- Click-to-plant ripple (a flattened ring on the ground) ---------- */
+  .ring {
+    position: fixed; z-index: 1500; width: 44px; height: 44px; border-radius: 50%;
+    border: 3px solid rgba(255,255,255,.85); pointer-events: none;
+    animation: ripple .7s ease-out forwards;
+  }
+  @keyframes ripple {
+    from { transform: translate(-50%, -50%) scale(.2, .08); opacity: .9; }
+    to   { transform: translate(-50%, -50%) scale(3.2, 1);  opacity: 0;  }
+  }
+
+  /* ---------- Wind gusts ---------- */
+  /* A gust sweeps left -> right: each flower leans, springs back and flutters,
+     delayed by its x position (--gx 0..1) so the wave travels across the field.
+     --g (lean angle) is larger for taller flowers. */
+  .gust .flower svg {
+    transform-origin: 50% 100%;
+    animation: gust 2.8s ease-in-out calc(var(--gx, .5) * 1.4s) both;
+  }
+  @keyframes gust {
+    0%   { transform: rotate(0deg); }
+    25%  { transform: rotate(var(--g, 8deg)); }
+    45%  { transform: rotate(calc(var(--g, 8deg) * .45)); }
+    62%  { transform: rotate(calc(var(--g, 8deg) * .8)); }
+    100% { transform: rotate(0deg); }
+  }
+  /* Streaks and petals blown across the scene by a gust (created by JS) */
+  .blown {
+    position: absolute; left: 0; bottom: var(--by); opacity: 0; pointer-events: none;
+    animation: blow var(--bt) ease-in var(--bd) forwards;
+  }
+  .blown.streak { width: var(--bs); height: 3px; border-radius: 3px;
+    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.95)); }
+  .blown.petal  { width: 10px; height: 6px; border-radius: 50%; background: var(--pc);
+    animation-name: blowPetal; }
+  @keyframes blow {
+    0%   { transform: translate3d(-40vw, 0, var(--pz));              opacity: 0;  }
+    15%  { opacity: .9; }
+    100% { transform: translate3d(140vw, var(--lift), var(--pz));    opacity: 0;  }
+  }
+  @keyframes blowPetal {
+    0%   { transform: translate3d(-40vw, 0, var(--pz)) rotate(0deg);                opacity: 0; }
+    15%  { opacity: 1; }
+    100% { transform: translate3d(140vw, var(--lift), var(--pz)) rotate(720deg);    opacity: 0; }
+  }
 
   /* ---------- Reduced motion: show the finished garden, no animation ---------- */
   @media (prefers-reduced-motion: reduce) {
@@ -204,7 +259,8 @@
     .play .flower, .play .sway, .play .stem, .play .leaf,
     .play .pop, .play .petal, .play .shadow, .sun, .camera { animation: none; }
     #garden { transition: none; }
-    .pollen { display: none; }
+    .pollen, .blown, .ring, #wind { display: none; }
+    .gust .flower svg { animation: none; }
   }
 </style>
 </head>
@@ -213,7 +269,11 @@
     <div class="sun"></div>
     <div class="camera"><div id="garden"><div class="floor"></div></div></div>
   </main>
-  <button class="replay" id="replay" type="button">&#8635; Replay</button>
+  <div class="controls">
+    <button class="btn" id="replay" type="button">&#8635; Replay</button>
+    <button class="btn" id="wind" type="button">&#8776; Wind</button>
+  </div>
+  <div class="hint" id="hint">Tap the ground to plant a flower</div>
 
 <script>
 /* JS only builds the flowers + particles and handles Replay.
@@ -314,7 +374,8 @@ function buildFlower(f) {
   wrap.style.cssText =
     `--x:${sx.toFixed(2)}%; --z:${f.z}px; --haze:${haze.toFixed(2)}; --i:${f.order}; --c:${f.color}; --ctr:${f.ctr};` +
     `--w:${VB_W / SVG_UNITS_PER_U}; --h:${H / SVG_UNITS_PER_U};` +
-    `--sway:${f.sway}deg; --sway-dur:${f.dur}s;`;
+    `--sway:${f.sway}deg; --sway-dur:${f.dur}s;` +
+    `--gx:${(f.x / 100).toFixed(2)}; --g:${(4 + f.stem / 45).toFixed(1)}deg;`;
 
   const sway = document.createElement('div');
   sway.className = 'sway';
@@ -400,10 +461,97 @@ function play() {
   scene.classList.add('play');
 }
 play();
-document.getElementById('replay').addEventListener('click', play);
+
+/* Replay also clears any flowers the visitor planted. */
+document.getElementById('replay').addEventListener('click', () => {
+  planted.splice(0).forEach(el => el.remove());
+  play();
+});
+
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const rand = (a, b) => a + Math.random() * (b - a);
+
+/* ---------- Click / tap to plant ----------
+   The ground is a 3D plane, so a screen point maps back to a depth:
+   a point on the plane at depth z is drawn at
+     y = horizonY + (baseY - horizonY) * s,   s = PERSP / (PERSP - z)
+   Solve for s from the click's y, then for z. The x position is passed as a
+   screen percentage; buildFlower() corrects it for perspective. */
+const PALETTE = [
+  ['#f48fb1', '#ffd54f'], ['#ffd23f', '#8a5a2b'], ['#b388eb', '#ffe082'], ['#ff9f43', '#6d3b1f'],
+  ['#ffffff', '#ffca28'], ['#e63946', '#3b2a1a'], ['#ff7eb6', '#ffe066'], ['#9b6dff', '#ffe082']
+];
+const MAX_PLANTED = 40;
+const planted = [];
+const floorEl = document.querySelector('.floor');
+const hint = document.getElementById('hint');
+
+scene.addEventListener('click', e => {
+  const horizonY = innerHeight * 0.5;                              // = perspective-origin y
+  const baseY = innerHeight - parseFloat(getComputedStyle(floorEl).bottom);
+  let s = (e.clientY - horizonY) / (baseY - horizonY);
+  if (!(s > 0.42)) return;                                         // sky / too far away
+  s = Math.min(s, 1.5);                                            // keep it in front of the camera
+  const z = Math.round(PERSP - PERSP / s);
+
+  const [color, ctr] = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+  const f = {
+    x: e.clientX / innerWidth * 100, z, order: 0,                  // order 0 = start growing now
+    stem: Math.round(rand(120, 260)), r: Math.round(rand(26, 42)),
+    n: 6 + Math.floor(Math.random() * 3), color, ctr,
+    sway: rand(1.5, 2.9), dur: rand(4.5, 6.6),
+    bend: (Math.random() < .5 ? -1 : 1) * Math.round(rand(6, 11))
+  };
+  const el = buildFlower(f);
+  garden.appendChild(el);
+  planted.push(el);
+  if (planted.length > MAX_PLANTED) planted.shift().remove();      // keep it light
+
+  if (!reduced) {                                                  // ground ripple
+    const ring = document.createElement('div');
+    ring.className = 'ring';
+    ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px';
+    ring.addEventListener('animationend', () => ring.remove());
+    document.body.appendChild(ring);
+  }
+  hint.classList.add('gone');
+});
+
+/* ---------- Wind gusts ----------
+   A gust is a class on the scene (see .gust in the CSS) plus a few streaks
+   and petals blown across. They fire on their own every 7-13s, or on demand
+   with the Wind button. */
+let gustEnd;
+function blow() {
+  for (let i = 0; i < 18; i++) {
+    const p = document.createElement('span');
+    const petal = i % 3 === 0;
+    p.className = 'blown ' + (petal ? 'petal' : 'streak');
+    const col = PALETTE[Math.floor(Math.random() * PALETTE.length)][0];
+    p.style.cssText =
+      `--by:${rand(10, 55).toFixed(1)}vh; --pz:${rand(-600, 250).toFixed(0)}px;` +
+      `--bs:${rand(60, 140).toFixed(0)}px; --bt:${rand(2, 3).toFixed(2)}s;` +
+      `--bd:${rand(0, 1.6).toFixed(2)}s; --lift:${rand(-120, 40).toFixed(0)}px; --pc:${col};`;
+    p.addEventListener('animationend', () => p.remove());
+    garden.appendChild(p);
+  }
+}
+function gust() {
+  scene.classList.remove('gust');
+  void scene.offsetWidth;                                          // restart if one is already running
+  scene.classList.add('gust');
+  blow();
+  clearTimeout(gustEnd);
+  gustEnd = setTimeout(() => scene.classList.remove('gust'), 4800);
+}
+function scheduleGust(firstDelay) {
+  setTimeout(() => { gust(); scheduleGust(rand(7000, 13000)); }, firstDelay);
+}
+document.getElementById('wind').addEventListener('click', gust);
+if (!reduced) scheduleGust(6000);
 
 /* Parallax: the camera tilts slightly toward the pointer (or a finger drag). */
-if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+if (!reduced) {
   const tilt = (nx, ny) => {
     garden.style.setProperty('--ry', (nx * 7).toFixed(2) + 'deg');
     garden.style.setProperty('--rx', (ny * -2.5).toFixed(2) + 'deg');
