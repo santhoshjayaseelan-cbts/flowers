@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flower Garden</title>
+<meta name="claude:search" content="An animated 3D flower garden. Colourful flowers grow up one by one from blurred to sharp across a receding green field under a soft sky, with floating pollen and a Replay button. The view tilts gently with the pointer. Also called a growing flowers animation or garden scene.">
+<link rel="icon" href="data:,">
+<style>
+  /* =========================================================
+     TIMING & TWEAKABLES — change these to retune the sequence
+     ========================================================= */
+  :root {
+    --gap:   0.5s;    /* delay between one flower starting and the next   */
+    --grow:  1.5s;    /* how long a stem takes to grow up                 */
+    --pop:   0.8s;    /* how long the head pop / petal opening takes      */
+    --blur-start: 12px; /* initial blur radius, eases to 0                */
+
+    /* The head starts popping slightly before the stem has finished.     */
+    --head-at: calc(var(--grow) * 0.85);
+    /* Total time from a flower's start until it is fully standing.       */
+    --stand:   calc(var(--head-at) + var(--pop));
+
+    /* Layout unit: flowers scale with viewport width (capped by height). */
+    --u: min(1.2vw, 1.75vh);
+    --base:  18vh;    /* gap between screen bottom and the ground plane   */
+    --persp: 900px;   /* 3D camera distance: smaller = stronger depth     */
+  }
+  @media (max-width: 640px) {
+    :root { --u: min(2.3vw, 1.6vh); --base: 15vh; }
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    /* Soft sky gradient: pale blue -> warm cream near the horizon */
+    background: linear-gradient(180deg, #bfe2f6 0%, #dff0e8 55%, #fbe9cf 100%);
+  }
+
+  /* ---------- Scene ---------- */
+  .scene {
+    position: fixed; inset: 0; overflow: hidden;
+    perspective: var(--persp);            /* turns the scene into a 3D camera */
+    perspective-origin: 50% 50%;          /* eye level / horizon              */
+  }
+
+  /* 3D rig. .camera drifts on its own; #garden tilts with the pointer.
+     Neither may use overflow/opacity/filter, or the 3D depth would flatten. */
+  .camera, #garden {
+    position: absolute; inset: 0; transform-style: preserve-3d;
+  }
+  .camera { transform-origin: 50% 80%; animation: drift 16s ease-in-out infinite alternate; }
+  @keyframes drift {
+    from { transform: rotateY(-2.2deg); }
+    to   { transform: rotateY( 2.2deg); }
+  }
+  #garden {
+    transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+    transition: transform .6s cubic-bezier(.2,.7,.2,1);
+  }
+
+  /* Soft sun glow (top right) */
+  .sun {
+    position: absolute; top: -18vmin; right: -12vmin;
+    width: 70vmin; height: 70vmin; border-radius: 50%;
+    background: radial-gradient(circle, rgba(255,246,196,.95) 0%,
+                rgba(255,230,150,.55) 30%, rgba(255,230,150,0) 68%);
+    animation: sunPulse 7s ease-in-out infinite;
+    pointer-events: none;
+  }
+  @keyframes sunPulse {
+    0%, 100% { transform: scale(1);    opacity: .9; }
+    50%      { transform: scale(1.08); opacity: 1;  }
+  }
+
+  /* Ground: a big flat plane lying on the floor, receding into the distance.
+     It fades to the sky colour at the far end to form a soft horizon. */
+  .floor {
+    position: absolute; left: -100%; width: 300%; height: 3600px;
+    bottom: var(--base);
+    transform-origin: 50% 100%;           /* hinge on the near-edge...        */
+    transform: translateZ(380px) rotateX(90deg);  /* ...lay it flat           */
+    /* sides fade out so the finite plane never shows a hard edge */
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 22%, #000 78%, transparent 100%);
+            mask-image: linear-gradient(90deg, transparent 0, #000 22%, #000 78%, transparent 100%);
+    background:
+      repeating-linear-gradient(180deg, rgba(255,255,255,.06) 0 140px, rgba(0,0,0,.035) 140px 280px),
+      linear-gradient(180deg, #dff0e8 0%, #a9d8a0 8%, #72b877 30%, #4c9c5f 65%, #3b8453 100%);
+  }
+
+  /* Floating pollen / light particles */
+  .pollen {
+    position: absolute; bottom: var(--by); left: var(--px);
+    width: var(--ps); height: var(--ps); border-radius: 50%;
+    background: radial-gradient(circle, #fffbe0 0%, rgba(255,240,170,.7) 45%, rgba(255,240,170,0) 72%);
+    opacity: 0; pointer-events: none;
+    animation: floatUp var(--pd) linear var(--pdelay) infinite;
+  }
+  @keyframes floatUp {
+    0%   { transform: translate3d(0, 0, var(--pz));                 opacity: 0; }
+    15%  { opacity: .9; }
+    85%  { opacity: .7; }
+    100% { transform: translate3d(var(--drift), -55vh, var(--pz));  opacity: 0; }
+  }
+
+  /* ---------- Flowers ---------- */
+  .flower {
+    /* --h, --w, --i (order), --c (petal), --ctr (center), --sway set by JS */
+    --d: calc(var(--i) * var(--gap));            /* this flower's start delay */
+    position: absolute;
+    bottom: var(--base);
+    left: var(--x);
+    transform: translateZ(var(--z, 0px));   /* depth: negative = further away */
+    width:  calc(var(--w) * var(--u));
+    height: calc(var(--h) * var(--u));
+    margin-left: calc(var(--w) * var(--u) / -2);
+    --c-dark: color-mix(in srgb, var(--c) 72%, #3a2030);
+    opacity: 0;                                  /* hidden until playing */
+  }
+  .flower svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+  /* Everything below only runs once the scene has the .play class */
+  .play .flower {
+    /* Blur -> sharp, faded -> opaque, finishing as the head completes */
+    animation: sharpen var(--stand) ease-out var(--d) both;
+  }
+  @keyframes sharpen {
+    from { filter: blur(var(--blur-start)); opacity: .15; }
+    to   { filter: blur(0);                 opacity: 1;   }
+  }
+
+  /* Gentle sway loop, starts once the flower is standing */
+  /* Distant flowers get a faint atmospheric haze (--haze: 0 near .. 1 far) */
+  .sway {
+    width: 100%; height: 100%; transform-origin: 50% 100%;
+    filter: saturate(calc(1 - var(--haze, 0) * .35)) brightness(calc(1 + var(--haze, 0) * .1));
+  }
+  .play .sway {
+    animation: sway var(--sway-dur, 5s) ease-in-out
+               calc(var(--d) + var(--stand)) infinite;
+  }
+  @keyframes sway {
+    0%, 100% { transform: rotate(0deg); }
+    25%      { transform: rotate(var(--sway, 2deg)); }
+    75%      { transform: rotate(calc(var(--sway, 2deg) * -1)); }
+  }
+
+  .play .shadow { animation: fade var(--grow) ease-out var(--d) both; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+  /* Stem (grows from the ground) */
+  .stem { transform-box: view-box; transform-origin: 50% 100%; }
+  .play .stem {
+    animation: grow var(--grow) ease-out var(--d) both;
+  }
+  @keyframes grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+
+  /* Leaves unfurl as the stem passes their height */
+  .leaf { transform-origin: 0 0; }
+  .play .leaf {
+    animation: unfurl .7s cubic-bezier(0.34, 1.56, 0.64, 1)
+               calc(var(--d) + var(--grow) * var(--lf)) both;
+  }
+  @keyframes unfurl { from { transform: scale(0); } to { transform: scale(1); } }
+
+  /* Flower head pops in at the top of the stem with overshoot */
+  .pop { transform-origin: 0 0; }
+  .play .pop {
+    animation: headPop var(--pop) cubic-bezier(0.34, 1.56, 0.64, 1)
+               calc(var(--d) + var(--head-at)) both;
+  }
+  @keyframes headPop {
+    from { transform: scale(0) rotate(-45deg); }
+    to   { transform: scale(1) rotate(0deg);   }
+  }
+
+  /* Petals open one after another */
+  .petal { transform-origin: 0 0; }
+  .play .petal {
+    animation: open calc(var(--pop) * 1.1) cubic-bezier(0.34, 1.4, 0.64, 1)
+               calc(var(--d) + var(--head-at) + 0.12s + var(--pi) * 0.04s) both;
+  }
+  @keyframes open { from { transform: scale(.15); } to { transform: scale(1); } }
+
+  /* ---------- Replay button ---------- */
+  .replay {
+    position: fixed; top: 16px; left: 16px; z-index: 2000;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 10px 18px; border: 0; border-radius: 999px;
+    font: 600 15px/1 system-ui, sans-serif; color: #3b4a3d;
+    background: rgba(255,255,255,.75); backdrop-filter: blur(6px);
+    box-shadow: 0 2px 10px rgba(60,80,60,.18);
+    cursor: pointer; transition: transform .15s, background .15s;
+  }
+  .replay:hover  { background: #fff; transform: translateY(-1px); }
+  .replay:active { transform: scale(.96); }
+  .replay:focus-visible { outline: 3px solid #5aa564; outline-offset: 2px; }
+
+  /* ---------- Reduced motion: show the finished garden, no animation ---------- */
+  @media (prefers-reduced-motion: reduce) {
+    .flower { opacity: 1; }
+    .play .flower, .play .sway, .play .stem, .play .leaf,
+    .play .pop, .play .petal, .play .shadow, .sun, .camera { animation: none; }
+    #garden { transition: none; }
+    .pollen { display: none; }
+  }
+</style>
+</head>
+<body>
+  <main class="scene" id="scene" aria-label="A flower garden growing">
+    <div class="sun"></div>
+    <div class="camera"><div id="garden"><div class="floor"></div></div></div>
+  </main>
+  <button class="replay" id="replay" type="button">&#8635; Replay</button>
+
+<script>
+/* JS only builds the flowers + particles and handles Replay.
+   All motion is CSS (see keyframes above). */
+
+const NS = 'http://www.w3.org/2000/svg';
+
+/* One entry per flower.
+   x: horizontal position (% of width)   stem: stem length (svg units)
+   r: head radius (svg units)            n: petal count
+   color / ctr: petal + centre colours   sway / dur: sway angle (deg) / period (s)
+   bend: how much the stem curves
+   z: depth in px (negative = further from the viewer, positive = closer) */
+const FLOWERS = [
+  { x:  6, stem: 190, r: 34, n: 7, color: '#f48fb1', ctr: '#ffd54f', z: -150, sway: 2.2, dur: 5.4, bend:  10 }, // pink
+  { x: 11.5, stem: 125, r: 26, n: 6, color: '#ffffff', ctr: '#ffca28', z: 180, sway: 2.8, dur: 4.6, bend:  -7 }, // white (front)
+  { x: 17, stem: 250, r: 40, n: 8, color: '#ffd23f', ctr: '#8a5a2b', z: -400, sway: 1.8, dur: 6.1, bend:  -9 }, // yellow
+  { x: 22.5, stem: 150, r: 28, n: 7, color: '#e63946', ctr: '#3b2a1a', z: 250, sway: 2.6, dur: 5.0, bend:   8 }, // red (front)
+  { x: 28, stem: 170, r: 31, n: 6, color: '#b388eb', ctr: '#ffe082', z: 20, sway: 2.6, dur: 4.8, bend:   8 }, // purple
+  { x: 33.5, stem: 215, r: 33, n: 8, color: '#ff9f43', ctr: '#6d3b1f', z: -250, sway: 2.0, dur: 5.8, bend: -10 }, // orange
+  { x: 39, stem: 285, r: 44, n: 8, color: '#ff9f43', ctr: '#6d3b1f', z: -550, sway: 1.5, dur: 6.6, bend: -11 }, // orange
+  { x: 44.5, stem: 135, r: 27, n: 7, color: '#ffd23f', ctr: '#8a5a2b', z: 200, sway: 2.9, dur: 4.5, bend:   6 }, // yellow (front)
+  { x: 50, stem: 215, r: 36, n: 7, color: '#ffffff', ctr: '#ffca28', z: -300, sway: 2.1, dur: 5.7, bend:   7 }, // white
+  { x: 55.5, stem: 160, r: 29, n: 6, color: '#b388eb', ctr: '#ffe082', z: 100, sway: 2.4, dur: 5.1, bend:  -8 }, // purple (front)
+  { x: 61, stem: 268, r: 42, n: 8, color: '#e63946', ctr: '#3b2a1a', z: -450, sway: 1.7, dur: 6.3, bend: -10 }, // red
+  { x: 66.5, stem: 205, r: 34, n: 7, color: '#f48fb1', ctr: '#ffd54f', z: -100, sway: 2.2, dur: 5.5, bend:   9 }, // pink
+  { x: 72, stem: 180, r: 32, n: 6, color: '#ff7eb6', ctr: '#ffe066', z: 40, sway: 2.5, dur: 5.0, bend:   9 }, // pink
+  { x: 77.5, stem: 130, r: 26, n: 8, color: '#ffb52e', ctr: '#7a4a1d', z: 230, sway: 2.7, dur: 4.7, bend:  -6 }, // orange-yellow (front)
+  { x: 83, stem: 240, r: 38, n: 7, color: '#9b6dff', ctr: '#ffe082', z: -350, sway: 1.9, dur: 5.9, bend:  -8 }, // purple
+  { x: 88.5, stem: 145, r: 28, n: 7, color: '#ffffff', ctr: '#ffca28', z: 150, sway: 2.6, dur: 5.2, bend:   7 }, // white (front)
+  { x: 94, stem: 200, r: 34, n: 8, color: '#e63946', ctr: '#3b2a1a', z: -200, sway: 2.3, dur: 5.3, bend:  10 }, // red
+  { x: 3, stem: 150, r: 28, n: 7, color: '#ff7eb6', ctr: '#ffe066', z: -500, sway: 2.0, dur: 4.8, bend: -6 },
+  { x: 14, stem: 210, r: 33, n: 8, color: '#ffd23f', ctr: '#8a5a2b', z: -650, sway: 2.6, dur: 4.7, bend: -10 },
+  { x: 20, stem: 120, r: 25, n: 6, color: '#b388eb', ctr: '#ffe082', z: 120, sway: 1.8, dur: 4.7, bend: 6 },
+  { x: 25, stem: 230, r: 36, n: 7, color: '#ffffff', ctr: '#ffca28', z: -600, sway: 1.8, dur: 5.7, bend: -10 },
+  { x: 31, stem: 140, r: 27, n: 7, color: '#ff9f43', ctr: '#6d3b1f', z: 160, sway: 1.7, dur: 5.0, bend: -10 },
+  { x: 36, stem: 260, r: 40, n: 8, color: '#e63946', ctr: '#3b2a1a', z: -700, sway: 2.3, dur: 4.6, bend: -6 },
+  { x: 42, stem: 175, r: 30, n: 6, color: '#f48fb1', ctr: '#ffd54f', z: -50, sway: 2.3, dur: 4.8, bend: 7 },
+  { x: 47, stem: 120, r: 24, n: 7, color: '#9b6dff', ctr: '#ffe082', z: 260, sway: 2.3, dur: 5.7, bend: -6 },
+  { x: 53, stem: 240, r: 37, n: 8, color: '#ffb52e', ctr: '#7a4a1d', z: -650, sway: 2.3, dur: 5.8, bend: 6 },
+  { x: 58, stem: 190, r: 32, n: 7, color: '#ffd23f', ctr: '#8a5a2b', z: -400, sway: 2.3, dur: 4.6, bend: -10 },
+  { x: 64, stem: 130, r: 26, n: 6, color: '#ffffff', ctr: '#ffca28', z: 220, sway: 1.8, dur: 5.9, bend: 8 },
+  { x: 69, stem: 250, r: 38, n: 8, color: '#b388eb', ctr: '#ffe082', z: -600, sway: 2.2, dur: 6.4, bend: 8 },
+  { x: 75, stem: 165, r: 30, n: 7, color: '#e63946', ctr: '#3b2a1a', z: -50, sway: 1.8, dur: 4.9, bend: -6 },
+  { x: 80, stem: 115, r: 24, n: 6, color: '#f48fb1', ctr: '#ffd54f', z: 280, sway: 2.3, dur: 5.6, bend: 11 },
+  { x: 86, stem: 220, r: 35, n: 8, color: '#ff9f43', ctr: '#6d3b1f', z: -550, sway: 2.1, dur: 5.8, bend: -6 },
+  { x: 91, stem: 135, r: 27, n: 7, color: '#ffd23f', ctr: '#8a5a2b', z: 100, sway: 2.2, dur: 4.8, bend: 7 },
+  { x: 97, stem: 170, r: 30, n: 7, color: '#9b6dff', ctr: '#ffe082', z: -350, sway: 2.8, dur: 5.4, bend: -10 }
+];
+
+/* Grow order: a fixed shuffle (seeded, so it is the same every time) so the
+   garden fills in naturally instead of strictly left to right. */
+(function assignOrder() {
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
+  const idx = FLOWERS.map((_, i) => i);
+  for (let i = idx.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [idx[i], idx[j]] = [idx[j], idx[i]];
+  }
+  idx.forEach((flowerIndex, order) => { FLOWERS[flowerIndex].order = order; });
+})();
+
+const VB_W = 160;           // svg viewBox width; the stem sits at x = 80
+const SVG_UNITS_PER_U = 10; // 10 svg units = 1 layout unit (--u)
+
+function el(name, attrs = {}, cls) {
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (cls) e.setAttribute('class', cls);
+  return e;
+}
+
+/* Point on the stem's cubic Bézier at t (0 = ground, 1 = head) */
+function bez(p, t) {
+  const m = 1 - t;
+  return [
+    m*m*m*p[0][0] + 3*m*m*t*p[1][0] + 3*m*t*t*p[2][0] + t*t*t*p[3][0],
+    m*m*m*p[0][1] + 3*m*m*t*p[1][1] + 3*m*t*t*p[2][1] + t*t*t*p[3][1]
+  ];
+}
+
+const PERSP = 900; // keep in sync with --persp
+
+function buildFlower(f) {
+  const hy = f.r * 1.1 + 8;          // head centre y
+  const H  = hy + f.stem;            // viewBox height
+  const cx = VB_W / 2;
+
+  // Perspective shrinks/pulls things toward the centre by s, so spread x out
+  // by 1/s to keep the on-screen layout even at every depth.
+  const s = PERSP / (PERSP - f.z);
+  const sx = 50 + (f.x - 50) / s;
+  const haze = Math.max(0, Math.min(1, -f.z / 700));
+
+  const wrap = document.createElement('div');
+  wrap.className = 'flower';
+  wrap.style.cssText =
+    `--x:${sx.toFixed(2)}%; --z:${f.z}px; --haze:${haze.toFixed(2)}; --i:${f.order}; --c:${f.color}; --ctr:${f.ctr};` +
+    `--w:${VB_W / SVG_UNITS_PER_U}; --h:${H / SVG_UNITS_PER_U};` +
+    `--sway:${f.sway}deg; --sway-dur:${f.dur}s;`;
+
+  const sway = document.createElement('div');
+  sway.className = 'sway';
+  const svg = el('svg', { viewBox: `0 0 ${VB_W} ${H}`, 'aria-hidden': 'true' });
+
+  // Soft contact shadow where the stem meets the ground
+  svg.appendChild(el('ellipse', { cx, cy: H, rx: 24, ry: 5, fill: 'rgba(20,60,30,.25)' }, 'shadow'));
+
+  // Stem curve (ground -> head)
+  const P = [[cx, H], [cx + f.bend, H - f.stem * .33], [cx - f.bend, H - f.stem * .66], [cx, hy]];
+  const stem = el('g', {}, 'stem');
+  stem.appendChild(el('path', {
+    d: `M${P[0]} C${P[1]} ${P[2]} ${P[3]}`,
+    fill: 'none', stroke: '#3f8f52', 'stroke-width': 5.5, 'stroke-linecap': 'round'
+  }));
+  svg.appendChild(stem);
+
+  // Two leaves, one each side, at different heights.
+  // Outer <g> positions/rotates (attribute); inner <g class="leaf"> animates (CSS).
+  const k = 0.8 + f.stem / 520;
+  [[0.30, 1, '#5fb36b', 0.28], [0.52, -1, '#49a05c', 0.46]].forEach(([t, side, col, lf]) => {
+    const [px, py] = bez(P, t);
+    const outer = el('g', { transform: `translate(${px} ${py}) scale(${side * k} ${k}) rotate(-28)` });
+    const leaf = el('g', {}, 'leaf');
+    leaf.style.setProperty('--lf', lf);
+    leaf.appendChild(el('path', { d: 'M0,0 C10,-18 36,-22 56,-8 C40,8 12,10 0,0Z', fill: col }));
+    leaf.appendChild(el('path', { d: 'M3,0 C20,-5 36,-8 50,-8', fill: 'none', stroke: 'rgba(0,70,30,.35)', 'stroke-width': 1.2 }));
+    outer.appendChild(leaf);
+    svg.appendChild(outer);
+  });
+
+  // Head: petals + centre, popping from the stem tip
+  const head = el('g', { transform: `translate(${cx} ${hy})` });
+  const pop = el('g', {}, 'pop');
+  const ry = f.r * 0.55, rx = f.r * 0.29;
+  for (let i = 0; i < f.n; i++) {
+    const rot = el('g', { transform: `rotate(${(360 / f.n) * i})` });
+    const petal = el('g', {}, 'petal');
+    petal.style.setProperty('--pi', i);
+    petal.appendChild(el('ellipse', {
+      cx: 0, cy: -ry, rx, ry, fill: 'var(--c)', stroke: 'var(--c-dark)', 'stroke-width': 1.2
+    }));
+    petal.appendChild(el('ellipse', { cx: 0, cy: -ry * 1.12, rx: rx * .42, ry: ry * .6, fill: '#fff', opacity: .28 }));
+    rot.appendChild(petal);
+    pop.appendChild(rot);
+  }
+  pop.appendChild(el('circle', { r: f.r * .27, fill: 'var(--ctr)', stroke: 'rgba(0,0,0,.2)', 'stroke-width': 1 }));
+  for (let i = 0; i < 6; i++) {          // little seed dots
+    const a = i * Math.PI / 3 + .4, d = f.r * .13;
+    pop.appendChild(el('circle', { cx: Math.cos(a) * d, cy: Math.sin(a) * d, r: f.r * .035, fill: 'rgba(0,0,0,.28)' }));
+  }
+  head.appendChild(pop);
+  svg.appendChild(head);
+
+  sway.appendChild(svg);
+  wrap.appendChild(sway);
+  return wrap;
+}
+
+function buildPollen(container, count) {
+  for (let i = 0; i < count; i++) {
+    const p = document.createElement('span');
+    p.className = 'pollen';
+    const r = (a, b) => a + Math.random() * (b - a);
+    p.style.cssText =
+      `--px:${r(2, 98).toFixed(1)}%; --by:${r(12, 40).toFixed(1)}vh;` +
+      `--ps:${r(5, 12).toFixed(1)}px; --pd:${r(9, 16).toFixed(1)}s;` +
+      `--pdelay:${r(-14, 0).toFixed(1)}s; --drift:${r(-60, 60).toFixed(0)}px;` +
+      `--pz:${r(-700, 300).toFixed(0)}px;`;
+    container.appendChild(p);
+  }
+}
+
+const scene  = document.getElementById('scene');
+const garden = document.getElementById('garden');
+FLOWERS.forEach(f => garden.appendChild(buildFlower(f)));
+buildPollen(garden, 22);
+
+/* Start playing: the .play class switches on every animation above. */
+function play() {
+  scene.classList.remove('play');
+  void scene.offsetWidth;            // force reflow so animations restart from 0
+  scene.classList.add('play');
+}
+play();
+document.getElementById('replay').addEventListener('click', play);
+
+/* Parallax: the camera tilts slightly toward the pointer (or a finger drag). */
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const tilt = (nx, ny) => {
+    garden.style.setProperty('--ry', (nx * 7).toFixed(2) + 'deg');
+    garden.style.setProperty('--rx', (ny * -2.5).toFixed(2) + 'deg');
+  };
+  addEventListener('pointermove', e =>
+    tilt(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1));
+  document.addEventListener('pointerleave', () => tilt(0, 0));
+}
+</script>
+</body>
+</html>
